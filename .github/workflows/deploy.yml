@@ -1,4 +1,4 @@
-name: Deploy a AWS
+name: Deploy con GHCR y Render
 
 on:
   push:
@@ -6,8 +6,12 @@ on:
       - main
 
 env:
-  AWS_REGION: us-east-1
-  ECR_REPOSITORY: backend-simple
+  IMAGE_NAME: backend-simple
+  RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build-and-deploy:
@@ -16,30 +20,24 @@ jobs:
       - name: Descargar el codigo
         uses: actions/checkout@v4
 
-      - name: Configurar credenciales de AWS
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Login en GitHub Container Registry
+        uses: docker/login-action@v3
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login en Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Construir y subir la imagen
-        id: build-image
-        env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          IMAGE=$REGISTRY/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
-          docker build -t $IMAGE ./back-main
-          docker push $IMAGE
-          echo "image=$IMAGE" >> $GITHUB_OUTPUT
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE=ghcr.io/$OWNER/${{ env.IMAGE_NAME }}
+          docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest ./back-main
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
 
-      - name: Actualizar el servicio en ECS Express Mode
-        if: ${{ vars.ECS_SERVICE_ARN != '' }}
+      - name: Redesplegar en Render
+        if: ${{ env.RENDER_DEPLOY_HOOK_URL != '' }}
         run: |
-          aws ecs update-express-gateway-service \
-            --service-arn "${{ vars.ECS_SERVICE_ARN }}" \
-            --primary-container image=${{ steps.build-image.outputs.image }},containerPort=3000
+          IMG_URL=$(printf '%s' "$IMAGE:${{ github.sha }}" | jq -sRr @uri)
+          curl --fail "${RENDER_DEPLOY_HOOK_URL}&imgURL=${IMG_URL}"
